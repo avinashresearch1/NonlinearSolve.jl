@@ -28,6 +28,15 @@ function configure_autodiff(prob, alg::SimpleHalley)
     return alg
 end
 
+@inline function halley_correction(a, b, half)
+    denominator = -a + half * b
+    if isfinite(denominator) && !iszero(denominator)
+        correction = (a * a) / denominator
+        isfinite(correction) && return correction
+    end
+    return -a
+end
+
 function SciMLBase.__solve(
         prob::ImmutableNonlinearProblem, alg::SimpleHalley, args...;
         abstol = nothing, reltol = nothing, maxiters = 1000,
@@ -79,18 +88,24 @@ function SciMLBase.__solve(
         end
 
         aᵢ = J_fact \ NLBUtils.safe_vec(fx)
+        solved, retcode, fx_sol, x_sol = Utils.check_termination(tc_cache, fx, x, xo, prob)
+        solved && return SciMLBase.build_solution(prob, alg, x_sol, fx_sol; retcode)
+
+        all(isfinite, aᵢ) || return SciMLBase.build_solution(
+            prob, alg, x, fx; retcode = ReturnCode.Unstable
+        )
         hvvp = Utils.compute_hvvp(
             prob, autodiff, fx_cache, x, NLBUtils.restructure(x, aᵢ)
         )
         bᵢ = J_fact \ NLBUtils.safe_vec(hvvp)
 
         cᵢ_ = NLBUtils.safe_vec(cᵢ)
-        @bb @. cᵢ_ = (aᵢ * aᵢ) / (-aᵢ + (T(0.5) * bᵢ))
+        @bb @. cᵢ_ = halley_correction(aᵢ, bᵢ, T(0.5))
         cᵢ = NLBUtils.restructure(cᵢ, cᵢ_)
 
-        solved, retcode, fx_sol, x_sol = Utils.check_termination(tc_cache, fx, x, xo, prob)
-        solved && return SciMLBase.build_solution(prob, alg, x_sol, fx_sol; retcode)
-
+        all(isfinite, cᵢ_) || return SciMLBase.build_solution(
+            prob, alg, x, fx; retcode = ReturnCode.Unstable
+        )
         @bb @. x += cᵢ
         @bb copyto!(xo, x)
 
